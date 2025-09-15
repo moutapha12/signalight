@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <title>Kaolack — Signalement PWA (Supabase + Realtime)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0f172a" />
+
+  <!-- PWA -->
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+
+  <!-- Styles & libs -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+
+  <style>
+    :root{ --bg:#0f172a; --brand:#2563eb; --ok:#22c55e; --ko:#ef4444; --warn:#f59e0b; --panel:#f8fafc; --panel-border:#e5e7eb; --text:#0f172a; }
+    *{ box-sizing:border-box }
+    body{ font-family: Arial, sans-serif; margin:0; color:var(--text); background:#fff; }
+    header{ padding:12px 16px; color:#fff; background:var(--bg); display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,.08); }
+    h1{ font-size:20px; margin:0; color:#fff; }
+    #map{ height:52vh; width:100%; }
+    .panel{ padding:12px 16px; background:var(--panel); border-top:1px solid var(--panel-border); border-radius:14px 14px 0 0; box-shadow:0 -10px 30px rgba(0,0,0,.08); }
+    .row{ display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    .btn{ padding:10px 14px; background:var(--brand); color:#fff; border:none; border-radius:10px; cursor:pointer; font-weight:600; box-shadow:0 6px 14px rgba(37,99,235,.25); transition:transform .08s ease, box-shadow .15s ease }
+    .btn:hover{ transform:translateY(-1px); box-shadow:0 10px 20px rgba(0,0,0,.15) }
+    .btn.warn{ background:#f59e0b } .btn.alt{ background:#16a34a } .btn.ghost{ background:#334155 } .btn.danger{ background:#b91c1c }
+    .btn:disabled{ background:#94a3b8; cursor:not-allowed; box-shadow:none }
+    .legend{ display:flex; gap:16px; align-items:center; flex-wrap:wrap; margin:8px 0; }
+    .dot{ width:10px; height:10px; border-radius:9999px; display:inline-block; margin-right:6px; }
+    .ok{ background:var(--ok) } .mid{ background:var(--warn) } .ko{ background:var(--ko) }
+    select, input[type="text"]{ padding:8px; border:1px solid #cbd5e1; border-radius:8px; }
+    table{ width:100%; border-collapse:collapse; margin-top:10px; background:#fff; border-radius:10px; overflow:hidden; }
+    th,td{ border:1px solid #eef2f7; padding:10px; font-size:14px; text-align:left; color:#0f172a; }
+    th{ background:#f8fafc }
+    .notice{ font-size:13px; color:#334155 }
+    .stats{ display:flex; gap:10px; flex-wrap:wrap; margin:8px 0 }
+    .stat{ background:#fff; border:1px solid #e5e7eb; border-radius:12px; padding:8px 10px; font-size:13px }
+    .tools{ display:flex; gap:8px; flex-wrap:wrap; margin-top:6px }
+    .hl{ outline:3px solid #60a5fa; outline-offset:2px; border-radius:6px }
+
+    .badge{ padding:4px 8px; border-radius:9999px; font-weight:700; font-size:12px; display:inline-block }
+    .b-ok{ background:#dcfce7; color:#166534 }
+    .b-mid{ background:#fff7ed; color:#9a3412 }
+    .b-closed{ background:#e6ffed; color:#166534; border:1px solid #bbf7d0 }
+    .b-active{ background:#fff1f2; color:#9f1239; border:1px solid #fecdd3 }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand" style="display:flex;align-items:center;gap:10px;">
+      <img src="logo-salvi.png" alt="Salvi" style="height:40px;border-radius:8px;box-shadow:0 6px 22px rgba(0,0,0,.28)" />
+      <h1>Kaolack</h1>
+    </div>
+    <div class="row">
+      <button id="btnLogin" class="btn ghost">Connexion</button>
+      <button id="btnLogout" class="btn ghost" style="display:none;">Déconnexion</button>
+    </div>
+  </header>
+
+  <div id="map"></div>
+
+  <div class="panel">
+    <div class="legend">
+      <span><span class="dot ok"></span>OK</span>
+      <span><span class="dot mid"></span>En cours</span>
+      <span><span class="dot ko"></span>Panne</span>
+    </div>
+
+    <div class="row">
+      <label for="type">Type de panne :</label>
+      <select id="type">
+        <option>Lampe éteinte</option>
+        <option>Clignotement</option>
+        <option>Poteau endommagé</option>
+        <option>Câble arraché</option>
+        <option>Boîtier ouvert</option>
+        <option>Autre</option>
+      </select>
+      <input id="comment" type="text" placeholder="Commentaire (optionnel)" style="flex:1; min-width:220px;" />
+    </div>
+
+    <div class="row" style="margin-top:8px;">
+      <button id="btnSignal" class="btn warn" disabled>📍 PANNE</button>
+      <button id="btnEnCours" class="btn" disabled>⏳ EN COURS</button>
+      <button id="btnRepair" class="btn alt" disabled>🛠️ RÉPARÉ</button>
+      <span id="status" class="notice"></span>
+    </div>
+
+    <div id="adminTools" style="display:none; margin-top:8px;">
+      <h3 style="margin:10px 0 6px;">🛡️ Outils Admin</h3>
+      <div class="stats">
+        <div class="stat">Total lampadaires : <b id="stTotal">0</b></div>
+        <div class="stat">Pannes actives : <b id="stPanneActives">0</b></div>
+        <div class="stat">En cours actives : <b id="stEnCoursActives">0</b></div>
+        <div class="stat">Réparations (affichées) : <b id="stRepairs">0</b></div>
+      </div>
+      <div class="tools">
+        <label>Filtre :
+          <select id="filterSel">
+            <option value="ALL">Tous</option>
+            <option value="PANNE">Pannes</option>
+            <option value="EN_COURS">En cours</option>
+            <option value="RÉPARÉ">Réparés</option>
+          </select>
+        </label>
+        <label>Recherche :
+          <input id="searchInp" placeholder="Rechercher (ID, type, statut)"/>
+        </label>
+        <button id="btnExportXLSX" class="btn ghost">⬇️ Export Excel</button>
+        <button id="btnPurge" class="btn danger">🗑️ Purger le journal</button>
+      </div>
+    </div>
+
+    <h3 style="margin:12px 0 6px;">📋 Journal des événements</h3>
+    <table id="logTable">
+      <thead>
+        <tr><th>ID</th><th>Type</th><th>Statut</th><th>Date/heure</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+<script>
+/* =========================
+   0) CONFIG SUPABASE
+   ========================= */
+const SUPABASE_URL = "https://xvxsghccytvewfscqfbw.supabase.co";
+const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh2eHNnaGNjeXR2ZXdmc2NxZmJ3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTc5MjUxODcsImV4cCI6MjA3MzUwMTE4N30.qpnQ7uOf8mrEBhiKSSLdyvnTcXGam5p9FFsAENkzLVg";
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+/* =========================
+   1) AUTH SUPABASE
+   ========================= */
+let isAdmin = false;
+let currentUser = null;
+
+async function doLogin(){
+  const email = prompt('Email :');
+  if(!email) return;
+  const password = prompt('Mot de passe :');
+  if(!password) return;
+
+  const { error } = await sb.auth.signInWithPassword({ email, password });
+  if(error){ alert('Login échoué: ' + error.message); return; }
+  await refreshSessionUI();
+  alert('Connecté.');
+}
+
+async function doLogout(){
+  await sb.auth.signOut();
+  await refreshSessionUI();
+  alert('Déconnecté.');
+}
+
+async function checkAdmin(){
+  const session = (await sb.auth.getSession()).data.session;
+  if(!session){ isAdmin = false; return false; }
+  const { data } = await sb.from('admins').select('user_id').eq('user_id', session.user.id).maybeSingle();
+  isAdmin = !!(data && data.user_id);
+  return isAdmin;
+}
+
+async function refreshSessionUI(){
+  const sessionRes = await sb.auth.getSession();
+  currentUser = sessionRes.data.session?.user || null;
+  await checkAdmin();
+
+  // login/logout
+  document.getElementById('btnLogin').style.display = currentUser ? 'none' : 'inline-block';
+  document.getElementById('btnLogout').style.display = currentUser ? 'inline-block' : 'none';
+
+  // outils admin selon rôle
+  const adminTools = document.getElementById('adminTools');
+  if (adminTools) adminTools.style.display = isAdmin ? 'block' : 'none';
+
+  // activer/désactiver actions selon rôle + sélection
+  const canSignal = !!currentUser && !!selectedLamp; // policies: authenticated pour PANNE
+  const btnSignal = document.getElementById('btnSignal');
+  const btnEnCours = document.getElementById('btnEnCours');
+  const btnRepair = document.getElementById('btnRepair');
+  if (btnSignal) btnSignal.disabled = !canSignal;
+  if (btnEnCours) btnEnCours.disabled = !(isAdmin && selectedLamp);
+  if (btnRepair) btnRepair.disabled = !(isAdmin && selectedLamp);
+}
+
+sb.auth.onAuthStateChange(async () => { await refreshSessionUI(); });
+document.getElementById('btnLogin').addEventListener('click', doLogin);
+document.getElementById('btnLogout').addEventListener('click', doLogout);
+
+/* =========================
+   2) POSITIONS FIXES
+   ========================= */
+const lampadaires = [
+  { id:'L1',  lat:14.1455, lon:-16.0726, etat:'OK' },
+  { id:'L2',  lat:14.1470, lon:-16.0750, etat:'OK' },
+  { id:'L3',  lat:14.1500, lon:-16.0700, etat:'OK' },
+  { id:'L4',  lat:14.1520, lon:-16.0680, etat:'OK' },
+  { id:'L5',  lat:14.1485, lon:-16.0735, etat:'OK' },
+  { id:'L6',  lat:14.1432, lon:-16.0691, etat:'OK' },
+  { id:'L7',  lat:14.1448, lon:-16.0762, etat:'OK' },
+  { id:'L8',  lat:14.1491, lon:-16.0780, etat:'OK' },
+  { id:'L9',  lat:14.1517, lon:-16.0730, etat:'OK' },
+  { id:'L10', lat:14.1478, lon:-16.0674, etat:'OK' }
+];
+
+/* =========================
+   3) LEAFLET MAP
+   ========================= */
+let map, selectedLamp = null;
+const greenIcon = new L.Icon({ iconUrl:'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-green.png', shadowUrl:'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png', iconSize:[25,41], iconAnchor:[12,41], popupAnchor:[1,-34], shadowSize:[41,41] });
+const redIcon   = new L.Icon({ iconUrl:'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png',   shadowUrl:'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png', iconSize:[25,41], iconAnchor:[12,41], popupAnchor:[1,-34], shadowSize:[41,41] });
+const goldIcon  = new L.Icon({ iconUrl:'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-gold.png',  shadowUrl:'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png', iconSize:[25,41], iconAnchor:[12,41], popupAnchor:[1,-34], shadowSize:[41,41] });
+
+function popupHtml(l){
+  const adminBtns = isAdmin ? `
+    <div style="margin-top:6px; display:flex; gap:6px; flex-wrap:wrap;">
+      <button class="btn" data-cmd="set" data-id="${l.id}" data-status="EN_COURS">⏳ En cours</button>
+      <button class="btn alt" data-cmd="set" data-id="${l.id}" data-status="RÉPARÉ">🛠️ Réparé</button>
+    </div>` : '';
+  const label = l.etat==='PANNE' ? 'Panne ❌' : l.etat==='EN_COURS' ? 'En cours ⏳' : 'OK ✅';
+  return `<b>${l.id}</b><br/>${label}` + adminBtns;
+}
+function applyMarker(l){
+  if(l.etat==='PANNE') l._marker.setIcon(redIcon);
+  else if(l.etat==='EN_COURS') l._marker.setIcon(goldIcon);
+  else l._marker.setIcon(greenIcon);
+  l._marker.setPopupContent(popupHtml(l));
+}
+
+/* =========================
+   4) SUPABASE HELPERS
+   ========================= */
+async function cloudLoadLamps(){ const { data, error } = await sb.from('lamps').select('*').order('id'); if(error){console.error(error); return []} return data||[]; }
+async function cloudUpsertLamp(l){ const { error } = await sb.from('lamps').upsert(l, { onConflict:'id' }); if(error) throw error; }
+async function cloudInsertEvent(evt){ const { error } = await sb.from('events').insert(evt); if(error) throw error; }
+async function cloudLoadEvents(){ const { data, error } = await sb.from('events').select('*').order('datetime', { ascending:false }).limit(1000); if(error){console.error(error); return []} return data||[]; }
+async function cloudPurgeEvents(){ const { error } = await sb.from('events').delete().neq('pk', -1); if(error) throw error; }
+
+/* =========================
+   5) JOURNAL + RENDER
+   ========================= */
+let LOG_CACHE = [];
+function setLogData(rows){
+  LOG_CACHE = rows.map(r => ({ id:r.lamp_id, type:r.type||'', statut:r.statut, datetime:new Date(r.datetime).toLocaleString() }));
+}
+function renderLogs(){
+  const f = document.getElementById('filterSel')?.value || 'ALL';
+  const q = (document.getElementById('searchInp')?.value || '').toLowerCase();
+  const visible = LOG_CACHE
+    .filter(r => (f==='ALL' || r.statut===f))
+    .filter(r => (`${r.id} ${r.type} ${r.statut} ${r.datetime}`.toLowerCase().includes(q)));
+
+  const tbody = document.querySelector('#logTable tbody'); tbody.innerHTML = '';
+  visible.forEach(row=>{
+    let niceStat;
+    if(row.statut==='PANNE'){
+      const l = lampadaires.find(x=>x.id===row.id);
+      const closed = l && l.etat==='OK';
+      niceStat = closed ? '<span class="badge b-closed">Panne — clôturée</span>' : '<span class="badge b-active">Panne — active</span>';
+    } else if(row.statut==='EN_COURS') niceStat = '<span class="badge b-mid">En cours</span>';
+    else if(row.statut==='RÉPARÉ') niceStat = '<span class="badge b-ok">Réparé</span>';
+    else niceStat = row.statut;
+
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${row.id}</td><td>${row.type||'-'}</td><td>${niceStat}</td><td>${row.datetime}</td>`;
+    tbody.appendChild(tr);
+  });
+  document.getElementById('stRepairs').textContent = visible.filter(r => r.statut==='RÉPARÉ').length;
+}
+
+/* =========================
+   6) STATS
+   ========================= */
+function updateStats(){
+  document.getElementById('stTotal').textContent = lampadaires.length;
+  document.getElementById('stPanneActives').textContent = lampadaires.filter(l=>l.etat==='PANNE').length;
+  document.getElementById('stEnCoursActives').textContent = lampadaires.filter(l=>l.etat==='EN_COURS').length;
+}
+
+/* =========================
+   7) ACTIONS (boutons)
+   ========================= */
+document.addEventListener('click', async (e)=>{
+  try{
+    if(e.target.id==='btnSignal' && selectedLamp){
+      const session = (await sb.auth.getSession()).data.session;
+      if(!session){ alert('Connecte-toi pour signaler une panne.'); return; }
+      const type = document.getElementById('type').value;
+      await mark(selectedLamp, 'PANNE', type);
+      alert(`✅ Merci ! ${selectedLamp.id} signalé (${type}).`);
+      document.getElementById('comment').value = "";
+    }
+    if(e.target.id==='btnEnCours' && selectedLamp){
+      if(!isAdmin){ alert('Admin requis.'); return; }
+      await mark(selectedLamp, 'EN_COURS');
+      alert(`⏳ ${selectedLamp.id} marqué EN COURS.`);
+    }
+    if(e.target.id==='btnRepair' && selectedLamp){
+      if(!isAdmin){ alert('Admin requis.'); return; }
+      await mark(selectedLamp, 'RÉPARÉ');
+      alert(`🛠️ ${selectedLamp.id} marqué réparé.`);
+    }
+    if(e.target.dataset && e.target.dataset.cmd==='set'){
+      if(!isAdmin){ alert('Admin requis'); return; }
+      const l = lampadaires.find(x=>x.id===e.target.dataset.id); if(!l) return;
+      await mark(l, e.target.dataset.status);
+    }
+    if(e.target.id==='btnExportXLSX'){
+      const mapIndex = Object.fromEntries(lampadaires.map(l => [l.id, l]));
+      const data = LOG_CACHE.map(r => ({
+        ID: r.id, Type: r.type || '', Statut: r.statut, DateHeure: r.datetime,
+        Latitude: mapIndex[r.id]?.lat ?? '', Longitude: mapIndex[r.id]?.lon ?? ''
+      }));
+      const ws = XLSX.utils.json_to_sheet(data);
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Signalements");
+      XLSX.writeFile(wb, `salvi_signalements_${Date.now()}.xlsx`);
+    }
+    if(e.target.id==='btnPurge'){
+      if(!isAdmin){ alert('Admin requis'); return; }
+      if(confirm('Supprimer toutes les lignes du journal ?')){
+        await cloudPurgeEvents();
+        LOG_CACHE = [];
+        renderLogs();
+        document.getElementById('stRepairs').textContent = '0';
+        alert('Journal purgé.');
+      }
+    }
+  }catch(err){
+    console.error(err);
+    alert('Action refusée par la base (droits RLS).');
+  }
+});
+
+async function mark(lamp, statut, type='-'){
+  const newEtat = (statut==='RÉPARÉ') ? 'OK' : statut;
+  // MAJ UI locale immédiate
+  lamp.etat = newEtat; applyMarker(lamp); updateStats();
+
+  // Écritures en base (selon RLS)
+  await cloudUpsertLamp({ id:lamp.id, lat:lamp.lat, lon:lamp.lon, etat:newEtat });
+  await cloudInsertEvent({ lamp_id:lamp.id, type, statut });
+
+  document.getElementById('status').textContent = `${lamp.id} → ${statut}`;
+}
+
+/* =========================
+   8) REALTIME
+   ========================= */
+function subscribeRealtime(){
+  sb.channel('realtime:lamps')
+    .on('postgres_changes', { event:'*', schema:'public', table:'lamps' }, (payload)=>{
+      const row = payload.new || payload.old;
+      const l = lampadaires.find(x=>x.id===row.id); if(!l) return;
+      l.etat = (payload.eventType==='DELETE') ? 'OK' : row.etat;
+      applyMarker(l); updateStats();
+    })
+    .subscribe();
+
+  sb.channel('realtime:events')
+    .on('postgres_changes', { event:'INSERT', schema:'public', table:'events' }, (payload)=>{
+      const r = payload.new;
+      LOG_CACHE.unshift({ id:r.lamp_id, type:r.type||'', statut:r.statut, datetime:new Date(r.datetime).toLocaleString() });
+      renderLogs();
+    })
+    .subscribe();
+}
+
+/* =========================
+   9) BOOTSTRAP (corrigé : seed une seule fois, jamais écraser)
+   ========================= */
+function initMap(){
+  map = L.map('map').setView([14.146, -16.072], 14);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:19, attribution:'© OpenStreetMap' }).addTo(map);
+  lampadaires.forEach(l=>{
+    const marker = L.marker([l.lat, l.lon], { icon:greenIcon }).addTo(map);
+    l._marker = marker; marker.bindPopup(popupHtml(l));
+    marker.on('click', async () => {
+      lampadaires.forEach(x => x._marker && x._marker._icon && x._marker._icon.classList.remove('hl'));
+      selectedLamp = l;
+      document.getElementById('status').textContent = `Point sélectionné : ${l.id}`;
+      marker._icon.classList.add('hl');
+      await refreshSessionUI();
+    });
+  });
+}
+
+async function bootstrap(){
+  initMap();
+
+  // 1) Charger ce qu'il y a déjà en base
+  let lamps = await cloudLoadLamps();
+
+  // 2) Si table vide (premier lancement) -> seed initial
+  if (!lamps || lamps.length === 0) {
+    const seedRows = lampadaires.map(l => ({ id:l.id, lat:l.lat, lon:l.lon, etat:l.etat }));
+    try {
+      await sb.from('lamps').insert(seedRows);
+    } catch (e) {
+      console.warn('Seed lamps:', e.message);
+    }
+    lamps = await cloudLoadLamps();
+  } else {
+    // 3) Table non vide -> n'ajouter que les IDs manquants (ne JAMAIS écraser)
+    const existingIds = new Set(lamps.map(x => x.id));
+    const missing = lampadaires.filter(l => !existingIds.has(l.id));
+    if (missing.length > 0) {
+      try {
+        const rows = missing.map(l => ({ id:l.id, lat:l.lat, lon:l.lon, etat:l.etat }));
+        await sb.from('lamps').insert(rows);
+        lamps = await cloudLoadLamps();
+      } catch (e) {
+        console.warn('Insert missing lamps:', e.message);
+      }
+    }
+  }
+
+  // 4) Appliquer l'état OFFICIEL (base) sur la carte
+  const mapEtat = Object.fromEntries((lamps||[]).map(x => [x.id, x.etat]));
+  lampadaires.forEach(l => { if (mapEtat[l.id]) l.etat = mapEtat[l.id]; applyMarker(l); });
+  updateStats();
+
+  // 5) Journal initial
+  const evts = await cloudLoadEvents(); setLogData(evts); renderLogs();
+
+  // 6) Realtime
+  subscribeRealtime();
+
+  // 7) Service worker PWA
+  if('serviceWorker' in navigator){ navigator.serviceWorker.register('./sw.js'); }
+
+  // 8) Mettre l'UI au bon état (auth / admin)
+  await refreshSessionUI();
+}
+window.addEventListener('load', bootstrap);
+</script>
+</body>
+</html>
